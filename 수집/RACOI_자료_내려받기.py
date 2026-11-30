@@ -30,6 +30,7 @@ KST = timezone(timedelta(hours=9))
 SOURCE_FOLDERS = {
     "internet_response_weekly": "인터넷반응_주간",
     "total_response_monthly": "종합반응_월간",
+    "program_catalog_monthly": "프로그램_월간목록",
     "comment_analysis": "댓글반응_상세",
 }
 COMMENT_ENDPOINTS = {
@@ -276,6 +277,35 @@ class RacoiCollector:
 
     def download_monthly_total_response(self, month_code: str) -> CollectionResult:
         return self._download_excel("total_response_monthly", f"종합반응DB_{month_code}", "2", month_code)
+
+    def download_monthly_program_catalog(self, month_code: str) -> CollectionResult:
+        """월간 종합반응 페이지의 공개 프로그램 목록과 pj_seq·방영 상태를 보존한다."""
+        url = self._url("/kobaco/select/month_report.getTotalResponse.do")
+        payload = {
+            "ordstr": "pjname",
+            "srt": "asc",
+            "sday": "",
+            "class": None,
+            "category": "all",
+            "siteList": "[]",
+            "ccSiteList": "[]",
+            "rcOnlySiteList": "[]",
+            "limit": "5000",
+            "st": month_code,
+            "ed": month_code,
+        }
+        response: requests.Response | None = None
+        try:
+            response = self._post_api("/kobaco/select/month_report.getTotalResponse.do", payload)
+            rows = response.json()
+            if not isinstance(rows, list):
+                raise RacoiCollectionError("월간 프로그램 목록 응답이 배열 형식이 아닙니다.")
+            missing_ids = sum(not isinstance(row, dict) or row.get("pj_seq") in (None, "") for row in rows)
+            if missing_ids:
+                raise RacoiCollectionError(f"월간 프로그램 목록 {missing_ids}행에 pj_seq가 없어 전체를 적재하지 않았습니다.")
+            return self._save("program_catalog_monthly", f"RACOI프로그램목록_{month_code}", url, month_code, None, None, response, "json")
+        except (requests.RequestException, RacoiCollectionError, ValueError) as error:
+            return self._failure("program_catalog_monthly", f"RACOI프로그램목록_{month_code}", url, month_code, None, None, response, error)
 
     def latest_comment_week(self, pjseq: int) -> str:
         latest = self._post_api("/kobaco/select/report.getLatestCommentDate.do", {"pjseq": pjseq}).json()
