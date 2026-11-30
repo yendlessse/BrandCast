@@ -57,6 +57,12 @@ def _month_codes(start: date, end: date) -> list[str]:
     return codes
 
 
+def _first_day_months_before(value: date, months: int) -> date:
+    month_index = value.year * 12 + value.month - 1 - months
+    year, month_zero = divmod(month_index, 12)
+    return date(year, month_zero + 1, 1)
+
+
 def run(args: argparse.Namespace) -> tuple[list, dict]:
     _read_dotenv()
     collector = RacoiCollector(PROJECT_ROOT, os.getenv("RACOI_BASE_URL") or args.base_url)
@@ -64,9 +70,24 @@ def run(args: argparse.Namespace) -> tuple[list, dict]:
     latest_week, latest_month = str(periods["dfm"]), str(periods["mdfm"])
     start_value = args.start_date or os.getenv("DATA_START_DATE") or None
     end_value = args.end_date or os.getenv("DATA_END_DATE") or None
+    if args.program_catalog_only and not start_value and not end_value:
+        latest_month_start = datetime.strptime(latest_month, "%Y%m").date().replace(day=1)
+        start_value = _first_day_months_before(latest_month_start, 11).isoformat()
+        end_value = latest_month_start.isoformat()
     if bool(start_value) != bool(end_value):
         raise ValueError("기간 수집은 시작일과 종료일을 함께 지정해야 합니다.")
-    if args.probe or not start_value:
+    if args.program_catalog_only:
+        if args.probe:
+            raise ValueError("프로그램 목록 연간 수집과 --probe를 함께 사용할 수 없습니다.")
+        start, end = _parse_date(start_value or ""), _parse_date(end_value or "")
+        if start > end:
+            raise ValueError("시작일은 종료일보다 늦을 수 없습니다.")
+        weekly_codes = []
+        monthly_codes = [code for code in _month_codes(start, end) if code <= latest_month]
+        if not monthly_codes:
+            raise ValueError("최신 완료 월 안에 수집할 프로그램 목록 기간이 없습니다.")
+        mode = "program_catalog_only"
+    elif args.probe or not start_value:
         weekly_codes = [latest_week]
         monthly_codes = [latest_month]
         mode = "probe"
@@ -84,8 +105,11 @@ def run(args: argparse.Namespace) -> tuple[list, dict]:
     for code in weekly_codes:
         results.append(collector.download_weekly_internet_response(code))
     for code in monthly_codes:
-        results.append(collector.download_monthly_total_response(code))
-    if not args.skip_comments:
+        if not args.program_catalog_only:
+            results.append(collector.download_monthly_total_response(code))
+        # 종합반응DB 월간 목록에는 pj_seq와 방영 상태·시작/종료일이 있어 프로그램 식별 정보를 보강한다.
+        results.append(collector.download_monthly_program_catalog(code))
+    if not args.skip_comments and not args.program_catalog_only:
         # 방송 반응 최신 주차와 댓글 최신 주차는 서로 다를 수 있다.
         results.extend(collector.download_comment_analysis(args.comment_pjseq))
     return results, {
@@ -96,7 +120,8 @@ def run(args: argparse.Namespace) -> tuple[list, dict]:
         "latest_month": latest_month,
         "weekly_codes": weekly_codes,
         "monthly_codes": monthly_codes,
-        "comment_pjseq": None if args.skip_comments else args.comment_pjseq,
+        "comment_pjseq": None if args.skip_comments or args.program_catalog_only else args.comment_pjseq,
+        "program_catalog_only": args.program_catalog_only,
     }
 
 
@@ -106,6 +131,7 @@ def main() -> int:
     parser.add_argument("--end-date", help="수집 종료일 (YYYY-MM-DD)")
     parser.add_argument("--comment-pjseq", type=int, default=DEFAULT_COMMENT_PJSEQ, help="RACOI 프로그램 식별자")
     parser.add_argument("--skip-comments", action="store_true", help="댓글반응 JSON 8종 수집을 건너뜁니다.")
+    parser.add_argument("--program-catalog-only", action="store_true", help="최신 완료월 기준 최근 12개월의 월간 프로그램 목록만 수집합니다.")
     parser.add_argument("--probe", action="store_true", help="기간 설정과 무관하게 최신 1주·1개월·댓글 8종만 수집합니다.")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="RACOI 기본 URL")
     args = parser.parse_args()

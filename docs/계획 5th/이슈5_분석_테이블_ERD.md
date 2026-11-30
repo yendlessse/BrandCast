@@ -10,7 +10,12 @@ erDiagram
 
     analysis_program {
       bigint 프로그램_ID PK "내부 식별자"
-      bigint 댓글_프로그램_번호 "댓글 API 번호"
+      bigint RACOI_프로그램_번호 "공통 pj_seq/pjseq"
+      date 방송_시작일 "RACOI 시작일"
+      date 방송_종료일 "RACOI 종료일"
+      string 방영_상태 "RACOI 상태"
+      string 메타데이터_최종_수집월 "목록 스냅샷 기준월"
+      string 메타데이터_매핑_상태 "정상·미매핑·다중후보"
       string 프로그램명 "대표 표기"
       string 정규화_프로그램명 "식별 키"
       string 채널명 "대표 표기"
@@ -71,6 +76,8 @@ erDiagram
       string 품질_상태 "품질 판정"
     }
 ```
+
+RACOI 프로그램 목록의 `pj_seq`, 상세 페이지·댓글 API의 `pjseq`, 댓글 수집 이력의 `request_pjseq`는 같은 프로그램 식별번호다. 프로그램 테이블에서는 `RACOI_프로그램_번호`로 저장하며, 댓글 분석 테이블의 `댓글_프로그램_번호`와 정확한 번호 일치가 확인될 때 `프로그램_ID`를 연결한다.
 
 ## raw 원본에서의 유입
 
