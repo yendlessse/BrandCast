@@ -233,6 +233,30 @@ DDL = [
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     """
+    CREATE TABLE IF NOT EXISTS raw_program_catalog_monthly (
+        raw_program_catalog_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        ingestion_run_id BIGINT UNSIGNED NOT NULL,
+        source_checksum CHAR(64) NOT NULL,
+        source_file_path TEXT NOT NULL,
+        period_code VARCHAR(16) NOT NULL,
+        source_array_index INT NOT NULL,
+        pj_seq BIGINT NULL,
+        program_name VARCHAR(500) NULL,
+        channel_name VARCHAR(500) NULL,
+        genre_name VARCHAR(100) NULL,
+        broadcast_start_value VARCHAR(40) NULL,
+        broadcast_end_value VARCHAR(40) NULL,
+        program_status VARCHAR(40) NULL,
+        raw_payload_json LONGTEXT NOT NULL,
+        loaded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (raw_program_catalog_id),
+        UNIQUE KEY uq_raw_program_catalog_row (period_code, source_checksum, source_array_index),
+        KEY ix_raw_program_catalog_period_pjseq (period_code, pj_seq),
+        CONSTRAINT fk_raw_program_catalog_ingestion FOREIGN KEY (ingestion_run_id) REFERENCES raw_ingestion_log (ingestion_run_id),
+        CHECK (JSON_VALID(raw_payload_json))
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    """
     CREATE TABLE IF NOT EXISTS raw_comment_keyword (
         raw_comment_keyword_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
         ingestion_run_id BIGINT UNSIGNED NOT NULL,
@@ -424,6 +448,43 @@ def _insert_comments(connection: mariadb.Connection, sources: Iterable[SourceFil
     return inserted
 
 
+def _insert_program_catalog(connection: mariadb.Connection, sources: Iterable[SourceFile], ingestion_ids: dict[str, int]) -> dict[str, int]:
+    """월별 프로그램 응답 원문과 분석에 필요한 메타데이터를 멱등 적재한다."""
+    sql = """INSERT IGNORE INTO raw_program_catalog_monthly (
+        ingestion_run_id, source_checksum, source_file_path, period_code, source_array_index,
+        pj_seq, program_name, channel_name, genre_name, broadcast_start_value,
+        broadcast_end_value, program_status, raw_payload_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+    inserted = 0
+    scanned = 0
+    cursor = connection.cursor()
+    for source in sources:
+        metadata = source.metadata
+        try:
+            records = json.loads(source.path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(records, list):
+            continue
+        period_code = str(metadata.get("period_start") or "")
+        ingestion_id = ingestion_ids[_event_key(metadata)]
+        for index, record in enumerate(records):
+            if not isinstance(record, dict):
+                continue
+            payload = json.dumps(record, ensure_ascii=False)
+            cursor.execute(sql, (
+                ingestion_id, metadata.get("checksum"), source.path.relative_to(PROJECT_ROOT).as_posix(),
+                period_code, index, record.get("pj_seq"), _value(record.get("pjname")),
+                _value(record.get("class_name")), _value(record.get("cat_name")),
+                _value(record.get("onair_date")), _value(record.get("onair_enddate")),
+                _value(record.get("status")), payload,
+            ))
+            inserted += cursor.rowcount
+            scanned += 1
+        connection.commit()
+    return {"scanned": scanned, "inserted": inserted}
+
+
 def load_raw(connection: mariadb.Connection) -> dict[str, Any]:
     """수집 이력과 실제 존재하는 원본 파일을 raw 테이블로 적재한다."""
     rows = read_metadata()
@@ -431,21 +492,24 @@ def load_raw(connection: mariadb.Connection) -> dict[str, Any]:
     ingestion_ids = _insert_ingestion_log(connection, rows)
     weekly = materialized_sources(rows, "internet_response_weekly", {"xlsx"})
     monthly = materialized_sources(rows, "total_response_monthly", {"xlsx"})
+    program_catalog = materialized_sources(rows, "program_catalog_monthly", {"json"})
     comments = materialized_sources(rows, "comment_analysis", {"json"})
     return {
         "ingestion_events": len(ingestion_ids),
         "weekly_files": len(weekly),
         "monthly_files": len(monthly),
+        "program_catalog_files": len(program_catalog),
         "comment_files": len(comments),
         "raw_internet_response": _insert_excel(connection, "raw_internet_response", weekly, ingestion_ids, 7, WEEKLY_COLUMNS),
         "raw_total_response": _insert_excel(connection, "raw_total_response", monthly, ingestion_ids, 8, MONTHLY_COLUMNS),
+        "raw_program_catalog_monthly": _insert_program_catalog(connection, program_catalog, ingestion_ids),
         "raw_comments": _insert_comments(connection, comments, ingestion_ids),
     }
 
 
 def table_counts(connection: mariadb.Connection) -> dict[str, int]:
     cursor = connection.cursor()
-    names = ["raw_ingestion_log", "raw_internet_response", "raw_total_response", "raw_comment_keyword", "raw_comment_sentiment", "raw_comment_network"]
+    names = ["raw_ingestion_log", "raw_internet_response", "raw_total_response", "raw_program_catalog_monthly", "raw_comment_keyword", "raw_comment_sentiment", "raw_comment_network"]
     result: dict[str, int] = {}
     for name in names:
         cursor.execute(f"SELECT COUNT(*) FROM {name}")

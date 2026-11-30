@@ -30,6 +30,7 @@ KST = timezone(timedelta(hours=9))
 SOURCE_FOLDERS = {
     "internet_response_weekly": "인터넷반응_주간",
     "total_response_monthly": "종합반응_월간",
+    "program_catalog_monthly": "프로그램_월간목록",
     "comment_analysis": "댓글반응_상세",
 }
 COMMENT_ENDPOINTS = {
@@ -180,6 +181,8 @@ class RacoiCollector:
         self.session = session or create_session()
         self.raw_root = self.project_root / "데이터" / "원본"
         self.metadata_path = self.raw_root / "수집_메타데이터.jsonl"
+        self._monthly_catalog_pjseqs: set[int] = set()
+        self._program_detail_cache: dict[int, dict[str, Any]] = {}
 
     def _url(self, path: str) -> str:
         return urljoin(self.base_url, path.lstrip("/"))
@@ -251,6 +254,16 @@ class RacoiCollector:
         response.raise_for_status()
         return response
 
+    def _program_detail(self, pjseq: int) -> dict[str, Any]:
+        """공식 상세 응답을 캐시해 주간 목록의 주차형 종료값을 날짜값으로 교정한다."""
+        if pjseq not in self._program_detail_cache:
+            rows = self._post_api("/kobaco/select/report.pjinfo.do", {"pjseq": pjseq}).json()
+            detail = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+            if detail is None:
+                raise RacoiCollectionError(f"프로그램 상세 응답을 확인할 수 없습니다: pjseq={pjseq}")
+            self._program_detail_cache[pjseq] = detail
+        return self._program_detail_cache[pjseq]
+
     def latest_periods(self, year: int | None = None) -> dict[str, Any]:
         response = self._post_api("/kobaco/select/report.getLastWeekNMonth.do", {"ordstr": "dfm", "year": year or datetime.now(KST).year})
         data = response.json()
@@ -276,6 +289,95 @@ class RacoiCollector:
 
     def download_monthly_total_response(self, month_code: str) -> CollectionResult:
         return self._download_excel("total_response_monthly", f"종합반응DB_{month_code}", "2", month_code)
+
+    def download_monthly_program_catalog(self, month_code: str, week_codes: list[str] | None = None) -> CollectionResult:
+        """월간 목록과 수집 대상 주간 목록의 공개 프로그램 식별 메타데이터를 보존한다.
+
+        최신 주차에 처음 등장한 프로그램은 아직 완료 월 목록에 없을 수 있다. 주간
+        인터넷반응 화면이 실제로 사용하는 ``getNewIbuzz`` 응답에도 공식 ``pj_seq``와
+        프로그램명·채널·방영 상태가 있으므로, 같은 실행에서 수집한 주차의 행을 월간
+        카탈로그 응답에 합친다. 이름 유사도나 번호 추정은 사용하지 않는다.
+        """
+        url = self._url("/kobaco/select/month_report.getTotalResponse.do")
+        payload = {
+            "ordstr": "pjname",
+            "srt": "asc",
+            "sday": "",
+            "class": None,
+            "category": "all",
+            "siteList": "[]",
+            "ccSiteList": "[]",
+            "rcOnlySiteList": "[]",
+            "limit": "5000",
+            "st": month_code,
+            "ed": month_code,
+        }
+        response: requests.Response | None = None
+        try:
+            response = self._post_api("/kobaco/select/month_report.getTotalResponse.do", payload)
+            rows = response.json()
+            if not isinstance(rows, list):
+                raise RacoiCollectionError("월간 프로그램 목록 응답이 배열 형식이 아닙니다.")
+            merged_rows = []
+            for row in rows:
+                if isinstance(row, dict):
+                    row = dict(row)
+                    row["catalog_source"] = "monthly_total_response"
+                    if row.get("pj_seq") not in (None, ""):
+                        self._monthly_catalog_pjseqs.add(int(row["pj_seq"]))
+                merged_rows.append(row)
+
+            for week_code in dict.fromkeys(week_codes or []):
+                week_start = datetime.fromisocalendar(int(week_code[:4]), int(week_code[4:]), 1).date()
+                month_start = datetime.strptime(month_code, "%Y%m").date().replace(day=1)
+                next_month = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1)
+                month_end = next_month - timedelta(days=1)
+                weekly_payload = {
+                    "catId": "cat001",
+                    "ordstr": "cc",
+                    "class": None,
+                    "st": week_code,
+                    "ed": week_code,
+                    "sday": "",
+                    "category": "all",
+                    "filterConditions": _all_genre_filters(),
+                    "parClassList": "[]",
+                    "channelList": "[]",
+                    "siteList": "[]",
+                    "ccSiteList": "[]",
+                    "rcOnlySiteList": "[]",
+                }
+                weekly_rows = self._post_api("/kobaco/select/report.getNewIbuzz.do", weekly_payload).json()
+                if not isinstance(weekly_rows, list):
+                    raise RacoiCollectionError(f"{week_code} 주간 프로그램 목록 응답이 배열 형식이 아닙니다.")
+                for row in weekly_rows:
+                    if not isinstance(row, dict):
+                        continue
+                    row = dict(row)
+                    if row.get("pj_seq") in (None, ""):
+                        continue
+                    pjseq = int(row["pj_seq"])
+                    if pjseq in self._monthly_catalog_pjseqs and week_start <= month_end:
+                        continue
+                    detail = self._program_detail(pjseq)
+                    row["pjname"] = detail.get("pjname") or row.get("pjname")
+                    row["class_name"] = detail.get("class_name") or row.get("class_name")
+                    row["cat_name"] = detail.get("catname") or row.get("cat_name")
+                    row["onair_date"] = detail.get("onair_startdate") or row.get("onair_date")
+                    row["onair_enddate"] = detail.get("onair_enddate") or ""
+                    row["catalog_source"] = "weekly_internet_response"
+                    row["observed_week"] = week_code
+                    merged_rows.append(row)
+
+            response._content = json.dumps(merged_rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            response.headers["Content-Type"] = "application/json; charset=UTF-8"
+            rows = merged_rows
+            missing_ids = sum(not isinstance(row, dict) or row.get("pj_seq") in (None, "") for row in rows)
+            if missing_ids:
+                raise RacoiCollectionError(f"월간 프로그램 목록 {missing_ids}행에 pj_seq가 없어 전체를 적재하지 않았습니다.")
+            return self._save("program_catalog_monthly", f"RACOI프로그램목록_{month_code}", url, month_code, None, None, response, "json")
+        except (requests.RequestException, RacoiCollectionError, ValueError) as error:
+            return self._failure("program_catalog_monthly", f"RACOI프로그램목록_{month_code}", url, month_code, None, None, response, error)
 
     def latest_comment_week(self, pjseq: int) -> str:
         latest = self._post_api("/kobaco/select/report.getLatestCommentDate.do", {"pjseq": pjseq}).json()
