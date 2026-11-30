@@ -84,14 +84,14 @@ RACOI 프로그램 목록의 `pj_seq`, 상세 페이지·댓글 API의 `pjseq`, 
 
 | 분석 테이블 | raw 원본 | 생성 방식 |
 |---|---|---|
-| `analysis_program` | `raw_internet_response`, `raw_total_response` | 프로그램명·채널의 기호·공백만 정리한 조합을 프로그램 1개로 만든다. 다른 채널은 합치지 않는다. |
+| `analysis_program` | `raw_internet_response`, `raw_total_response`, `raw_program_catalog_monthly` | 프로그램명·채널의 기호·공백을 정리한 조합을 프로그램 1개로 만들고 월간·주간 공식 목록의 고유 `pj_seq`를 연결한다. 이름·채널 정확 일치를 우선하며, 합산 채널 표기와 확인된 RACOI 원문 표기 충돌만 제한적으로 보완한다. |
 | `analysis_program_weekly` | `raw_internet_response` | 프로그램·주차별로 내용 지문이 하나일 때만 원본 수치를 숫자형으로 변환한다. 서로 다른 내용이면 충돌 상태와 NULL 수치로 남긴다. |
 | `analysis_program_monthly` | `raw_total_response` | 프로그램·월별로 같은 규칙을 적용한다. 주간 값으로 바꾸지 않으며 플랫폼 단위는 미확인 상태를 유지한다. |
 | `analysis_keyword_weekly` | `raw_comment_keyword` | 키워드 배열 객체 하나를 한 행으로 보존한다. |
 | `analysis_sentiment_weekly` | `raw_comment_sentiment` | 감성 배열 객체 하나를 한 행으로 보존하고 긍정·부정 비율 합계를 검사한다. |
 | `analysis_keyword_edge` | `raw_comment_network` | 네트워크 배열 객체 하나를 한 행으로 보존한다. |
 
-댓글 분석 테이블의 `프로그램_ID`는 현재 NULL이다. 댓글 원본의 `request_pjseq=11487`을 프로그램명·채널로 자동 연결할 수 없기 때문이다. 이는 댓글 0건이 아니라 **매핑 근거 미확보** 상태다.
+댓글 분석 테이블의 `프로그램_ID`는 댓글 원본의 `request_pjseq`와 `analysis_program.RACOI_프로그램_번호`가 정확히 같을 때 연결한다. 연결되지 않은 행은 댓글 0건이 아니라 **프로그램 식별번호 매핑 근거 미확보** 상태다.
 
 ## 전체 컬럼: 영문 물리명 → 한국어 컬럼명
 
@@ -102,7 +102,7 @@ RACOI 프로그램 목록의 `pj_seq`, 상세 페이지·댓글 API의 `pjseq`, 
 | 변경 전 | 현재 | 의미 |
 |---|---|---|
 | `program_id` | `프로그램_ID` | 내부 식별자 (PK, AUTO_INCREMENT) |
-| `pjseq` | `댓글_프로그램_번호` | 댓글 API 프로그램 번호. 미매핑 시 NULL |
+| `pjseq` | `RACOI_프로그램_번호` | 월간·주간 목록, 상세 페이지와 댓글 API가 공유하는 RACOI 프로그램 번호. 미매핑 시 NULL |
 | `program_name` * | `프로그램명` | 표시용 원본 표기 |
 | `normalized_program_name` | `정규화_프로그램명` | 식별용 정규화 표기 (UNIQUE) |
 | `channel_name` * | `채널명` | 표시용 원본 표기 |
@@ -192,7 +192,7 @@ RACOI 프로그램 목록의 `pj_seq`, 상세 페이지·댓글 API의 `pjseq`, 
 | `missing_keyword` | `키워드결측` | `품질_상태` | 키워드 문자열이 비어 있음 |
 | `missing_source_keyword` | `시작키워드결측` | `품질_상태` | 연관어의 출발 키워드가 비어 있음 |
 | `ratio_sum_unexpected` | `비율합계이상` | `품질_상태` | 긍정+부정 비율 합이 1에서 `0.000001`보다 많이 벗어남 |
-| `name_channel_normalized` | `이름채널정규화` | `식별_상태` | 정규화 프로그램명과 정규화 채널명이 모두 같아 한 프로그램으로 식별 |
+| `name_channel_normalized` | `이름채널정규화` | `식별_상태` | 정규화 프로그램명·채널 정확 일치를 우선하고, 공식 번호가 하나인 합산 채널 표기와 확인된 원문 별칭만 보완해 식별 |
 | `unit_unverified` | `단위미확인` | `플랫폼_단위_상태` | 플랫폼 지표의 원본 단위를 확인하지 못함 |
 
 ## 한국어 식별자 사용 조건
