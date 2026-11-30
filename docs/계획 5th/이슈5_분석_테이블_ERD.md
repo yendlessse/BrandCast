@@ -12,7 +12,7 @@ erDiagram
       bigint 프로그램_ID PK "내부 식별자"
       bigint RACOI_프로그램_번호 "공통 pj_seq/pjseq"
       date 방송_시작일 "RACOI 시작일"
-      date 방송_종료일 "RACOI 종료일"
+      date 원본_방영종료일값 "RACOI 원본 날짜값(의미 미확인)"
       string 방영_상태 "RACOI 상태"
       string 메타데이터_최종_수집월 "목록 스냅샷 기준월"
       string 메타데이터_매핑_상태 "정상·미매핑·다중후보"
